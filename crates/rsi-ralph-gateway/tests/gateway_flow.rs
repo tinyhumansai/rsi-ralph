@@ -134,8 +134,8 @@ async fn mock_chat(
     }
 }
 
-/// Anthropic's Messages API: records the call with its auth and version
-/// headers, and answers a stream split as Anthropic splits its usage, or a
+/// Anthropic's Messages API: records the call with its auth, version and
+/// `x-api-key` headers, and answers a stream split as Anthropic splits its usage, or a
 /// whole message.
 async fn mock_messages(
     State(seen): State<Seen>,
@@ -150,9 +150,10 @@ async fn mock_messages(
             .to_owned()
     };
     let tag = format!(
-        "{} | {}",
+        "{} | {} | {}",
         header("authorization"),
-        header("anthropic-version")
+        header("anthropic-version"),
+        header("x-api-key")
     );
     seen.lock().unwrap().push((tag, body.clone()));
     if body["stream"] == json!(true) {
@@ -1146,8 +1147,10 @@ async fn meters_a_messages_stream_and_passes_the_anthropic_version() {
     assert_eq!(status, 200);
     assert!(text.contains("message_delta"), "{text}");
     let seen = h.upstream.seen.lock().unwrap().clone();
-    // The real key and the API version go upstream; the client's key does not.
-    assert_eq!(seen[0].0, format!("Bearer {KEY} | 2023-06-01"));
+    // The real key and the API version go upstream; the client's key, in
+    // neither header, does not.
+    assert_eq!(seen[0].0, format!("Bearer {KEY} | 2023-06-01 | "));
+    assert!(!seen[0].0.contains("client-secret"), "{}", seen[0].0);
     assert_eq!(seen[0].1["max_tokens"], json!(100));
     h.wait_for_meter_rows(1).await;
     let row = &h.meter()[0];
@@ -1175,7 +1178,7 @@ async fn settles_a_whole_messages_call() {
     let (status, text) = post_api(&h, "claude", "messages", &[], &body).await;
     assert_eq!(status, 200, "{text}");
     let seen = h.upstream.seen.lock().unwrap().clone();
-    assert_eq!(seen[0].0, format!("Bearer {KEY} | "));
+    assert_eq!(seen[0].0, format!("Bearer {KEY} |  | "));
     h.wait_for_meter_rows(1).await;
     assert_eq!(h.meter()[0]["completion_tokens"], json!(1000));
 }

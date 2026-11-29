@@ -83,10 +83,10 @@ pub(crate) struct Prepared {
     pub(crate) stream: bool,
     /// The worst-case cost in dollars.
     pub(crate) reserve_usd: f64,
-    /// The tool namespaces flattened into plain functions, whose calls the
+    /// The namespaced tools offered as plain functions, whose calls the
     /// response must name back in the client's form; empty for every API
     /// but Responses.
-    pub(crate) namespaces: Vec<String>,
+    pub(crate) flattened: namespace::Flattened,
 }
 
 /// How an upstream takes a provider pin ([`crate::Price::provider`]).
@@ -160,7 +160,7 @@ pub(crate) fn prepare(
     }
     let mut stream = false;
     let mut reserve_usd = prompt_bound;
-    let mut namespaces = Vec::new();
+    let mut flattened = namespace::Flattened::default();
     if endpoint == Endpoint::Messages {
         reject_images(map.get("messages"), "messages", "image")?;
         let max_tokens = bounded(map.get("max_tokens"), limits);
@@ -178,7 +178,7 @@ pub(crate) fn prepare(
         // The upstream keeps no state between calls: a stored response, or
         // one that continues another, is refused.
         map.insert("store".into(), json!(false));
-        namespaces = namespace::flatten(&mut map);
+        flattened = namespace::flatten(&mut map)?;
         stream = map.get("stream").and_then(Value::as_bool).unwrap_or(false);
         reserve_usd += usd(max_tokens, price.completion);
     }
@@ -228,7 +228,7 @@ pub(crate) fn prepare(
         model,
         stream,
         reserve_usd,
-        namespaces,
+        flattened,
     })
 }
 
@@ -241,25 +241,41 @@ fn bounded(requested: Option<&Value>, limits: Limits) -> u64 {
         .clamp(1, limits.max_tokens_cap)
 }
 
-/// Requires `items` to be the API's array of messages or input items, none
-/// of whose content parts is of the image type `image`. Tool calls, tool
-/// results and reasoning pass.
+/// Requires `items` to be the API's array of messages or input items with
+/// no content part of the image type `image`, including the content of a
+/// tool result: a Messages `tool_result` block, or a Responses
+/// `function_call_output`'s `output`. Text tool results, tool calls and
+/// reasoning pass; a tool call's arguments are never read as content.
 fn reject_images(items: Option<&Value>, field: &str, image: &str) -> Result<()> {
     let Some(items) = items.and_then(Value::as_array) else {
         return Err(Error::BadRequest(format!("requests need a {field} array")));
     };
-    let parts = items
-        .iter()
-        .filter_map(|item| item.get("content").and_then(Value::as_array))
-        .flatten();
-    for part in parts {
-        if part.get("type").and_then(Value::as_str) == Some(image) {
+    for item in items {
+        let output = (item.get("type").and_then(Value::as_str) == Some("function_call_output"))
+            .then(|| item.get("output"))
+            .flatten();
+        if has_image(item.get("content"), image) || has_image(output, image) {
             return Err(Error::BadRequest(
                 "only text content is supported in this run configuration".into(),
             ));
         }
     }
     Ok(())
+}
+
+/// Whether the content parts `parts`, or a `tool_result` among them, hold
+/// an image part of type `image`. Text content is not an array, and holds
+/// none.
+fn has_image(parts: Option<&Value>, image: &str) -> bool {
+    parts
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|part| match part.get("type").and_then(Value::as_str) {
+            Some(kind) if kind == image => true,
+            Some("tool_result") => has_image(part.get("content"), image),
+            _ => false,
+        })
 }
 
 fn reject_non_text(messages: Option<&Value>) -> Result<()> {

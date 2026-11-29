@@ -54,7 +54,8 @@ off. Override any field before calling `start`.
   tagged the same way. Both are priced, capped and metered like chat:
   - The completion length (`max_tokens`, or `max_output_tokens` for
     Responses) is bounded by the same limits.
-  - Images are refused; tool calls and results pass.
+  - Images are refused, including inside a tool result; tool calls and
+    text results pass.
   - The usage each API reports, including a Messages stream's split counts,
     settles the call.
   - A Messages call carries its `anthropic-version` and `anthropic-beta`
@@ -62,7 +63,9 @@ off. Override any field before calling `start`.
   - A Responses call is sent stateless (`store: false`).
   - Codex's grouped `namespace` tools, which `OpenRouter` drops, are offered
     as plain `<namespace>__<tool>` functions. Calls to them come back in
-    Codex's form, whole or streamed (`src/namespace/`).
+    Codex's form, whole or streamed, named back by an exact map of the names
+    made (`src/namespace/`). A request whose tools would share one plain
+    name is refused.
 - The same under `/__tag/{phase}/{seat}/v1/...`, for clients that can only be
   given a base URL. `x-tinyrsi-candidate` still applies.
 - `GET /v1/models` (also under the tag prefix) — the allowlist.

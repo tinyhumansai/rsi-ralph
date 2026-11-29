@@ -33,8 +33,13 @@ fn codex_body() -> Map<String, Value> {
 #[test]
 fn namespace_tools_become_plain_functions_and_calls_are_renamed() {
     let mut body = codex_body();
-    let namespaces = flatten(&mut body);
-    assert_eq!(namespaces, vec!["mcp__hive".to_owned()]);
+    let flattened = flatten(&mut body).unwrap();
+    assert_eq!(
+        flattened.identity("mcp__hive__read_file"),
+        Some(&("mcp__hive".to_owned(), "read_file".to_owned()))
+    );
+    // An ordinary function is not a flattened one.
+    assert_eq!(flattened.identity("read_mcp_resource"), None);
     let names: Vec<&str> = body["tools"]
         .as_array()
         .unwrap()
@@ -69,7 +74,7 @@ fn a_body_without_namespaces_is_unchanged() {
         unreachable!("the fixture is an object")
     };
     let before = body.clone();
-    assert_eq!(flatten(&mut body), Vec::<String>::new());
+    assert!(flatten(&mut body).unwrap().is_empty());
     assert_eq!(body, before);
 }
 
@@ -80,13 +85,90 @@ fn a_namespace_seen_only_in_the_input_is_still_remembered() {
     ]}) else {
         unreachable!("the fixture is an object")
     };
-    assert_eq!(flatten(&mut body), vec!["mcp__x".to_owned()]);
+    let flattened = flatten(&mut body).unwrap();
+    assert_eq!(
+        flattened.identity("mcp__x__t"),
+        Some(&("mcp__x".to_owned(), "t".to_owned()))
+    );
     assert_eq!(body["input"][0]["name"], "mcp__x__t");
+}
+
+/// What flattening one namespace's `tools` records.
+fn flattened(namespace: &str, tools: &[&str]) -> Flattened {
+    let tools: Vec<Value> = tools
+        .iter()
+        .map(|name| json!({"type": "function", "name": name}))
+        .collect();
+    let Value::Object(mut body) =
+        json!({"tools": [{"type": "namespace", "name": namespace, "tools": tools}]})
+    else {
+        unreachable!("the fixture is an object")
+    };
+    flatten(&mut body).unwrap()
+}
+
+#[test]
+fn a_namespace_that_prefixes_another_names_each_call_back_exactly() {
+    let Value::Object(mut body) = json!({"tools": [
+        {"type": "namespace", "name": "mcp__a", "tools": [{"type": "function", "name": "run"}]},
+        {"type": "namespace", "name": "mcp__a__b", "tools": [{"type": "function", "name": "run"}]},
+    ]}) else {
+        unreachable!("the fixture is an object")
+    };
+    let flattened = flatten(&mut body).unwrap();
+    let mut response = json!({"output": [
+        {"type": "function_call", "name": "mcp__a__b__run"},
+        {"type": "function_call", "name": "mcp__a__run"},
+    ]});
+    unflatten(&mut response, &flattened);
+    assert_eq!(response["output"][0]["namespace"], "mcp__a__b");
+    assert_eq!(response["output"][0]["name"], "run");
+    assert_eq!(response["output"][1]["namespace"], "mcp__a");
+    assert_eq!(response["output"][1]["name"], "run");
+}
+
+#[test]
+fn tools_that_would_share_a_name_are_refused() {
+    let refused = |body: Value| {
+        let Value::Object(mut body) = body else {
+            unreachable!("the fixture is an object")
+        };
+        match flatten(&mut body) {
+            Err(Error::BadRequest(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+    // Two namespaced tools joined into one name.
+    let twins = refused(json!({"tools": [
+        {"type": "namespace", "name": "mcp__a", "tools": [{"type": "function", "name": "b__run"}]},
+        {"type": "namespace", "name": "mcp__a__b", "tools": [{"type": "function", "name": "run"}]},
+    ]}));
+    assert!(twins.contains("mcp__a__b__run"), "{twins}");
+    // A namespaced tool joined into an ordinary function's name.
+    let ordinary = refused(json!({"tools": [
+        {"type": "function", "name": "mcp__a__run"},
+        {"type": "namespace", "name": "mcp__a", "tools": [{"type": "function", "name": "run"}]},
+    ]}));
+    assert!(ordinary.contains("names another tool"), "{ordinary}");
+    // A call in the input is held to the same rule.
+    let input = refused(json!({
+        "tools": [{"type": "function", "name": "mcp__a__run"}],
+        "input": [{"type": "function_call", "namespace": "mcp__a", "name": "run", "call_id": "c"}],
+    }));
+    assert!(input.contains("mcp__a__run"), "{input}");
+    // The same tool offered and called again is no clash.
+    let Value::Object(mut again) = json!({
+        "tools": [{"type": "namespace", "name": "mcp__a", "tools": [{"type": "function", "name": "run"}]}],
+        "input": [{"type": "function_call", "namespace": "mcp__a", "name": "run", "call_id": "c"}],
+    }) else {
+        unreachable!("the fixture is an object")
+    };
+    flatten(&mut again).unwrap();
 }
 
 #[test]
 fn calls_to_flattened_functions_are_named_back() {
-    let namespaces = vec!["mcp__hive".to_owned()];
+    let namespaces = flattened("mcp__hive", &["write_file"]);
     let mut response = json!({"output": [
         {"type": "function_call", "name": "mcp__hive__write_file", "arguments": "{}"},
         {"type": "function_call", "name": "read_mcp_resource", "arguments": "{}"},
@@ -102,20 +184,20 @@ fn calls_to_flattened_functions_are_named_back() {
 
 #[test]
 fn a_whole_body_is_rewritten_only_when_namespaces_were_flattened() {
-    let namespaces = vec!["mcp__hive".to_owned()];
+    let namespaces = flattened("mcp__hive", &["read_file"]);
     let body =
         Bytes::from(r#"{"output":[{"type":"function_call","name":"mcp__hive__read_file"}]}"#);
     let rewritten: Value =
         serde_json::from_slice(&unflatten_body(body.clone(), &namespaces)).unwrap();
     assert_eq!(rewritten["output"][0]["name"], "read_file");
-    assert_eq!(unflatten_body(body.clone(), &[]), body);
+    assert_eq!(unflatten_body(body.clone(), &Flattened::default()), body);
     let text = Bytes::from("not json");
     assert_eq!(unflatten_body(text.clone(), &namespaces), text);
 }
 
 #[test]
 fn a_stream_is_rewritten_line_by_line_across_chunks() {
-    let mut rewriter = Rewriter::new(vec!["mcp__hive".to_owned()]);
+    let mut rewriter = Rewriter::new(flattened("mcp__hive", &["read_file"]));
     let event = r#"data: {"type":"response.output_item.done","item":{"type":"function_call","name":"mcp__hive__read_file"}}"#;
     let (first, second) = event.split_at(40);
     // A partial line waits for the rest.
@@ -143,7 +225,7 @@ fn a_stream_is_rewritten_line_by_line_across_chunks() {
 
 #[test]
 fn a_stream_with_no_namespaces_passes_untouched() {
-    let mut rewriter = Rewriter::new(Vec::new());
+    let mut rewriter = Rewriter::new(Flattened::default());
     let chunk = Bytes::from("data: {\"type\":\"function_call\",\"name\":\"a__b\"}");
     assert_eq!(rewriter.feed(chunk.clone()), chunk);
     assert_eq!(rewriter.finish(), Bytes::new());

@@ -10,16 +10,80 @@
 //! into Codex's form, in a whole response or, through [`Rewriter`], in a
 //! stream as it passes.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use axum::body::Bytes;
 use serde_json::{Map, Value};
+
+use crate::error::{Error, Result};
 
 /// Joins a namespace and a tool into a plain function name.
 pub(crate) const SEPARATOR: &str = "__";
 
-/// Offers every `namespace` tool in `body` as plain functions, renames the
-/// namespaced calls in its `input`, and returns the namespaces seen.
-pub(crate) fn flatten(body: &mut Map<String, Value>) -> Vec<String> {
-    let mut namespaces: Vec<String> = Vec::new();
+/// Every plain function name [`flatten`] made, with the namespace and tool
+/// it stands for. A call is named back only by an exact entry here, so a
+/// name that a prefix of another namespace also matches is never split
+/// wrongly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Flattened {
+    names: BTreeMap<String, (String, String)>,
+}
+
+impl Flattened {
+    /// Whether nothing was flattened.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The namespace and tool the plain function `name` stands for.
+    fn identity(&self, name: &str) -> Option<&(String, String)> {
+        self.names.get(name)
+    }
+
+    /// Records that `namespace` and `tool` are offered as one plain
+    /// function, refusing a name that already means something else: another
+    /// namespaced tool, or one of `ordinary`'s functions.
+    fn insert(
+        &mut self,
+        namespace: &str,
+        tool: &str,
+        ordinary: &BTreeSet<String>,
+    ) -> Result<String> {
+        let joined = format!("{namespace}{SEPARATOR}{tool}");
+        let identity = (namespace.to_owned(), tool.to_owned());
+        let clash = ordinary.contains(&joined)
+            || self
+                .names
+                .get(&joined)
+                .is_some_and(|seen| *seen != identity);
+        if clash {
+            return Err(Error::BadRequest(format!(
+                "tool {tool} of namespace {namespace} would be offered as {joined}, which names another tool"
+            )));
+        }
+        self.names.insert(joined.clone(), identity);
+        Ok(joined)
+    }
+}
+
+/// Offers every `namespace` tool in `body` as plain functions and renames
+/// the namespaced calls in its `input`, returning what it flattened.
+///
+/// # Errors
+///
+/// [`Error::BadRequest`] when two tools would be offered under one name.
+pub(crate) fn flatten(body: &mut Map<String, Value>) -> Result<Flattened> {
+    let mut flattened = Flattened::default();
+    let mut ordinary = BTreeSet::new();
+    if let Some(Value::Array(tools)) = body.get("tools") {
+        for tool in tools {
+            if tool.get("type").and_then(Value::as_str) != Some("namespace")
+                && let Some(name) = tool.get("name").and_then(Value::as_str)
+            {
+                ordinary.insert(name.to_owned());
+            }
+        }
+    }
     if let Some(Value::Array(tools)) = body.get_mut("tools") {
         let mut flat = Vec::with_capacity(tools.len());
         for tool in tools.drain(..) {
@@ -28,12 +92,11 @@ pub(crate) fn flatten(body: &mut Map<String, Value>) -> Vec<String> {
                 continue;
             }
             let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
-            remember(&mut namespaces, name);
             let inner = tool.get("tools").and_then(Value::as_array);
             for function in inner.into_iter().flatten() {
                 let mut function = function.clone();
                 let tool_name = function.get("name").and_then(Value::as_str).unwrap_or("");
-                let joined = format!("{name}{SEPARATOR}{tool_name}");
+                let joined = flattened.insert(name, tool_name, &ordinary)?;
                 function["type"] = "function".into();
                 function["name"] = joined.into();
                 flat.push(function);
@@ -47,62 +110,44 @@ pub(crate) fn flatten(body: &mut Map<String, Value>) -> Vec<String> {
                 continue;
             };
             let tool = item.get("name").and_then(Value::as_str).unwrap_or("");
-            let joined = format!("{namespace}{SEPARATOR}{tool}");
+            let joined = flattened.insert(&namespace, tool, &ordinary)?;
             item.insert("name".into(), joined.into());
-            remember(&mut namespaces, &namespace);
         }
     }
-    namespaces
-}
-
-fn remember(namespaces: &mut Vec<String>, namespace: &str) {
-    if !namespaces.iter().any(|seen| seen == namespace) {
-        namespaces.push(namespace.to_owned());
-    }
+    Ok(flattened)
 }
 
 /// Names every `function_call` to a flattened function in `value` back in
 /// Codex's form: the tool's own name and its `namespace`.
-pub(crate) fn unflatten(value: &mut Value, namespaces: &[String]) {
+pub(crate) fn unflatten(value: &mut Value, flattened: &Flattened) {
     match value {
         Value::Object(map) => {
             if map.get("type").and_then(Value::as_str) == Some("function_call")
                 && let Some(Value::String(name)) = map.get("name")
-                && let Some((namespace, tool)) = split(name, namespaces)
+                && let Some((namespace, tool)) = flattened.identity(name).cloned()
             {
                 map.insert("name".into(), tool.into());
                 map.insert("namespace".into(), namespace.into());
             }
             map.values_mut()
-                .for_each(|value| unflatten(value, namespaces));
+                .for_each(|value| unflatten(value, flattened));
         }
         Value::Array(items) => items
             .iter_mut()
-            .for_each(|value| unflatten(value, namespaces)),
+            .for_each(|value| unflatten(value, flattened)),
         _ => {}
     }
 }
 
-/// The namespace and tool a flattened function name joins, if it joins one
-/// of `namespaces`.
-fn split(name: &str, namespaces: &[String]) -> Option<(String, String)> {
-    namespaces.iter().find_map(|namespace| {
-        let tool = name
-            .strip_prefix(namespace.as_str())?
-            .strip_prefix(SEPARATOR)?;
-        Some((namespace.clone(), tool.to_owned()))
-    })
-}
-
 /// [`unflatten`] over a whole JSON body; any other body is returned as it
 /// came.
-pub(crate) fn unflatten_body(body: Bytes, namespaces: &[String]) -> Bytes {
-    if namespaces.is_empty() {
+pub(crate) fn unflatten_body(body: Bytes, flattened: &Flattened) -> Bytes {
+    if flattened.is_empty() {
         return body;
     }
     match serde_json::from_slice::<Value>(&body) {
         Ok(mut value) => {
-            unflatten(&mut value, namespaces);
+            unflatten(&mut value, flattened);
             serde_json::to_vec(&value).map_or(body, Bytes::from)
         }
         Err(_) => body,
@@ -114,23 +159,23 @@ pub(crate) fn unflatten_body(body: Bytes, namespaces: &[String]) -> Bytes {
 /// for the rest.
 #[derive(Debug)]
 pub(crate) struct Rewriter {
-    namespaces: Vec<String>,
+    flattened: Flattened,
     pending: Vec<u8>,
 }
 
 impl Rewriter {
-    /// A rewriter for `namespaces`.
-    pub(crate) fn new(namespaces: Vec<String>) -> Self {
+    /// A rewriter for what `flattened` holds.
+    pub(crate) fn new(flattened: Flattened) -> Self {
         Self {
-            namespaces,
+            flattened,
             pending: Vec::new(),
         }
     }
 
-    /// The rewritten bytes of every line `chunk` completes. With no
-    /// namespaces the chunk passes as it came.
+    /// The rewritten bytes of every line `chunk` completes. With nothing
+    /// flattened the chunk passes as it came.
     pub(crate) fn feed(&mut self, chunk: Bytes) -> Bytes {
-        if self.namespaces.is_empty() {
+        if self.flattened.is_empty() {
             return chunk;
         }
         self.pending.extend_from_slice(&chunk);
@@ -164,7 +209,7 @@ impl Rewriter {
         let Ok(mut event) = serde_json::from_str::<Value>(data.trim()) else {
             return line.to_vec();
         };
-        unflatten(&mut event, &self.namespaces);
+        unflatten(&mut event, &self.flattened);
         let ending = &text[text.trim_end_matches(['\r', '\n']).len()..];
         format!("data: {event}{ending}").into_bytes()
     }
