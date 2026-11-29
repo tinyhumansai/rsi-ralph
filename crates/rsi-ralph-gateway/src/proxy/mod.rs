@@ -701,7 +701,7 @@ async fn buffered(
         ttft_ms: None,
         upstream: Upstream::default(),
     };
-    let bytes = namespace::unflatten_body(bytes, &prepared.namespaces);
+    let bytes = namespace::unflatten_body(bytes, &prepared.flattened);
     let response = Response::builder()
         .status(status.as_u16())
         .header(header::CONTENT_TYPE, "application/json")
@@ -728,7 +728,7 @@ where
     tokio::spawn(async move {
         let proxy = &in_flight.0;
         let mut scanner = SseUsage::default();
-        let mut rewriter = Rewriter::new(prepared.namespaces.clone());
+        let mut rewriter = Rewriter::new(prepared.flattened.clone());
         let mut upstream = response.bytes_stream();
         let mut failure = None;
         let mut ttft_ms = None;

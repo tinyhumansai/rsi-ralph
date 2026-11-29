@@ -251,7 +251,7 @@ fn bounds_and_reserves_a_messages_call_with_tool_blocks() {
         assert!(prepared.body.get(chat_only).is_none(), "{chat_only}");
     }
     assert!(prepared.reserve_usd >= usd(cap, 1.0e-6));
-    assert_eq!(prepared.namespaces, Vec::<String>::new());
+    assert!(prepared.flattened.is_empty());
     assert_eq!(Endpoint::Messages.path(), "messages");
     // Without a length, the default applies.
     let short = api(
@@ -280,6 +280,27 @@ fn refuses_a_messages_call_without_messages_or_with_an_image() {
         api(Endpoint::Messages, image),
         Err(Error::BadRequest(ref m)) if m.contains("only text")
     ));
+    // An image inside a tool result is refused too.
+    let nested = json!({"model": GLM_FLASH, "messages": [{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t", "content": [
+            {"type": "image", "source": {"type": "base64", "data": "x"}}
+        ]}
+    ]}]});
+    assert!(matches!(
+        api(Endpoint::Messages, nested),
+        Err(Error::BadRequest(ref m)) if m.contains("only text")
+    ));
+    // A text tool result, in either form, and tool input that looks like an
+    // image both pass.
+    let text = json!({"model": GLM_FLASH, "messages": [
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t", "name": "f", "input": {"type": "image"}}
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "ok"}]}
+        ]},
+    ]});
+    api(Endpoint::Messages, text).unwrap();
 }
 
 #[test]
@@ -298,7 +319,7 @@ fn prepares_a_responses_call_statelessly_with_flat_tools() {
         json!(Limits::default().default_max_tokens)
     );
     assert_eq!(prepared.body["tools"][0]["name"], "mcp__hive__read_file");
-    assert_eq!(prepared.namespaces, vec!["mcp__hive".to_owned()]);
+    assert!(!prepared.flattened.is_empty());
     assert!(prepared.stream);
     assert_eq!(Endpoint::Responses.path(), "responses");
     // A plain string input passes, and the client's length is bounded.
@@ -323,5 +344,34 @@ fn refuses_a_responses_call_without_input_or_with_an_image() {
     assert!(matches!(
         api(Endpoint::Responses, image),
         Err(Error::BadRequest(ref m)) if m.contains("only text")
+    ));
+    // So is an image a tool returned; a text tool output passes.
+    let output = |output: serde_json::Value| {
+        json!({"model": GLM_FLASH, "input": [
+            {"type": "function_call_output", "call_id": "c", "output": output}
+        ]})
+    };
+    let nested = output(json!([{"type": "input_image", "image_url": "data:x"}]));
+    assert!(matches!(
+        api(Endpoint::Responses, nested),
+        Err(Error::BadRequest(ref m)) if m.contains("only text")
+    ));
+    api(Endpoint::Responses, output(json!("ok"))).unwrap();
+    api(
+        Endpoint::Responses,
+        output(json!([{"type": "input_text", "text": "ok"}])),
+    )
+    .unwrap();
+}
+
+#[test]
+fn refuses_a_responses_call_whose_tools_would_share_a_name() {
+    let clash = json!({"model": GLM_FLASH, "input": "hi", "tools": [
+        {"type": "function", "name": "mcp__hive__read_file"},
+        {"type": "namespace", "name": "mcp__hive", "tools": [{"type": "function", "name": "read_file"}]},
+    ]});
+    assert!(matches!(
+        api(Endpoint::Responses, clash),
+        Err(Error::BadRequest(ref m)) if m.contains("names another tool")
     ));
 }
