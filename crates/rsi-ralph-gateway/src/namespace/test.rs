@@ -230,3 +230,48 @@ fn a_stream_with_no_namespaces_passes_untouched() {
     assert_eq!(rewriter.feed(chunk.clone()), chunk);
     assert_eq!(rewriter.finish(), Bytes::new());
 }
+
+#[test]
+fn a_namespaced_custom_tool_stays_custom_and_its_calls_are_named_back() {
+    let Value::Object(mut body) = json!({
+        "tools": [{"type": "namespace", "name": "editor", "tools": [
+            {"type": "custom", "name": "patch", "format": {"type": "text"}},
+            {"name": "untyped"},
+        ]}],
+        "input": [{"type": "custom_tool_call", "namespace": "editor", "name": "patch",
+                   "input": "diff", "call_id": "c"}],
+    }) else {
+        unreachable!("the fixture is an object")
+    };
+    let flattened = flatten(&mut body).unwrap();
+    assert_eq!(body["tools"][0]["type"], "custom");
+    assert_eq!(body["tools"][0]["name"], "editor__patch");
+    assert_eq!(body["tools"][0]["format"], json!({"type": "text"}));
+    assert_eq!(body["tools"][1]["type"], "function");
+    assert_eq!(body["input"][0]["name"], "editor__patch");
+    let mut response = json!({"output": [
+        {"type": "custom_tool_call", "name": "editor__patch", "input": "diff"}
+    ]});
+    unflatten(&mut response, &flattened);
+    assert_eq!(response["output"][0]["name"], "patch");
+    assert_eq!(response["output"][0]["namespace"], "editor");
+    // A streamed custom call is named back too.
+    let mut rewriter = Rewriter::new(flattened);
+    let line = "data: {\"item\":{\"type\":\"custom_tool_call\",\"name\":\"editor__patch\"}}\n";
+    let out = String::from_utf8(rewriter.feed(Bytes::from(line)).to_vec()).unwrap();
+    let event: Value = serde_json::from_str(out.trim().strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(event["item"]["namespace"], "editor");
+}
+
+#[test]
+fn a_namespace_listing_a_tool_that_is_not_an_object_is_refused() {
+    let Value::Object(mut body) =
+        json!({"tools": [{"type": "namespace", "name": "n", "tools": [1]}]})
+    else {
+        unreachable!("the fixture is an object")
+    };
+    match flatten(&mut body) {
+        Err(Error::BadRequest(message)) => assert!(message.contains("not an object"), "{message}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}

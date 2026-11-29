@@ -64,8 +64,9 @@ off. Override any field before calling `start`.
   - Codex's grouped `namespace` tools, which `OpenRouter` drops, are offered
     as plain `<namespace>__<tool>` functions. Calls to them come back in
     Codex's form, whole or streamed, named back by an exact map of the names
-    made (`src/namespace/`). A request whose tools would share one plain
-    name is refused.
+    made (`src/namespace/`). A namespaced `custom` tool stays `custom`. A
+    request whose tools would share one plain name, or whose namespace lists
+    a tool that is not an object, is refused.
 - The same under `/__tag/{phase}/{seat}/v1/...`, for clients that can only be
   given a base URL. `x-tinyrsi-candidate` still applies.
 - `GET /v1/models` (also under the tag prefix) — the allowlist.
