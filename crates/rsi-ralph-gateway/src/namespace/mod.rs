@@ -9,6 +9,10 @@
 //! input the same way; [`unflatten`] turns a call to such a function back
 //! into Codex's form, in a whole response or, through [`Rewriter`], in a
 //! stream as it passes.
+//!
+//! A free-form `custom` tool in a namespace stays `custom`, and its
+//! `custom_tool_call`s are named back the same way. A namespace listing a
+//! tool that is not an object is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,13 +97,22 @@ pub(crate) fn flatten(body: &mut Map<String, Value>) -> Result<Flattened> {
             }
             let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
             let inner = tool.get("tools").and_then(Value::as_array);
-            for function in inner.into_iter().flatten() {
-                let mut function = function.clone();
-                let tool_name = function.get("name").and_then(Value::as_str).unwrap_or("");
+            for member in inner.into_iter().flatten() {
+                let Some(member) = member.as_object() else {
+                    return Err(Error::BadRequest(format!(
+                        "namespace {name} lists a tool that is not an object"
+                    )));
+                };
+                let mut member = member.clone();
+                let tool_name = member.get("name").and_then(Value::as_str).unwrap_or("");
                 let joined = flattened.insert(name, tool_name, &ordinary)?;
-                function["type"] = "function".into();
-                function["name"] = joined.into();
-                flat.push(function);
+                // A free-form `custom` tool stays one; anything else is a
+                // function, as Codex declares its MCP tools.
+                if member.get("type").and_then(Value::as_str) != Some("custom") {
+                    member.insert("type".into(), "function".into());
+                }
+                member.insert("name".into(), joined.into());
+                flat.push(Value::Object(member));
             }
         }
         *tools = flat;
@@ -117,12 +130,19 @@ pub(crate) fn flatten(body: &mut Map<String, Value>) -> Result<Flattened> {
     Ok(flattened)
 }
 
-/// Names every `function_call` to a flattened function in `value` back in
-/// Codex's form: the tool's own name and its `namespace`.
+/// The call types a flattened tool is called by: a function's, and a
+/// free-form `custom` tool's.
+const CALLS: [&str; 2] = ["function_call", "custom_tool_call"];
+
+/// Names every call to a flattened tool in `value` back in Codex's form:
+/// the tool's own name and its `namespace`.
 pub(crate) fn unflatten(value: &mut Value, flattened: &Flattened) {
     match value {
         Value::Object(map) => {
-            if map.get("type").and_then(Value::as_str) == Some("function_call")
+            if map
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| CALLS.contains(&kind))
                 && let Some(Value::String(name)) = map.get("name")
                 && let Some((namespace, tool)) = flattened.identity(name).cloned()
             {
@@ -203,7 +223,7 @@ impl Rewriter {
         let Some(data) = text.strip_prefix("data:") else {
             return line.to_vec();
         };
-        if !data.contains("function_call") {
+        if !CALLS.iter().any(|call| data.contains(call)) {
             return line.to_vec();
         }
         let Ok(mut event) = serde_json::from_str::<Value>(data.trim()) else {
