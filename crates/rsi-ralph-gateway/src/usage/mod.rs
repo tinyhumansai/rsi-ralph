@@ -101,14 +101,16 @@ impl Usage {
         self.reasoning_tokens = self.reasoning_tokens.max(other.reasoning_tokens);
     }
 
-    /// The reported cost, else the tokens priced at the ceiling, else `None`.
+    /// The reported cost, else the tokens priced at the ceiling; `None`
+    /// without a final usage report, whatever partial counts or cost were
+    /// seen.
     #[must_use]
     pub(crate) fn cost_or_ceiling(&self, price: &Price) -> Option<f64> {
-        self.cost.or_else(|| {
-            self.seen.then_some(
+        self.seen.then(|| {
+            self.cost.unwrap_or_else(|| {
                 usd(self.prompt_tokens, price.prompt)
-                    + usd(self.completion_tokens, price.completion),
-            )
+                    + usd(self.completion_tokens, price.completion)
+            })
         })
     }
 }
@@ -164,10 +166,15 @@ impl SseUsage {
         };
         if let Ok(event) = serde_json::from_str::<Value>(data.trim()) {
             self.token = self.token || carries_token(&event);
-            let usage = Usage::from_body(&event);
+            let mut usage = Usage::from_body(&event);
             if usage.seen {
-                self.usage.merge(&usage);
+                // The opening report's counts are kept for the meter; its
+                // cost, like its counts, settles nothing.
                 let opening = event.get("type").and_then(Value::as_str) == Some("message_start");
+                if opening {
+                    usage.cost = None;
+                }
+                self.usage.merge(&usage);
                 self.usage.seen |= !opening;
             }
         }
