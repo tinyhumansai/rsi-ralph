@@ -290,6 +290,14 @@ fn refuses_a_messages_call_without_messages_or_with_an_image() {
         api(Endpoint::Messages, nested),
         Err(Error::BadRequest(ref m)) if m.contains("only text")
     ));
+    // So is a document, which the upstream expands past the reservation.
+    let document = json!({"model": GLM_FLASH, "messages": [{"role": "user", "content": [
+        {"type": "document", "source": {"type": "url", "url": "https://example.org/a.pdf"}}
+    ]}]});
+    assert!(matches!(
+        api(Endpoint::Messages, document),
+        Err(Error::BadRequest(ref m)) if m.contains("only text")
+    ));
     // A text tool result, in either form, and tool input that looks like an
     // image both pass.
     let text = json!({"model": GLM_FLASH, "messages": [
@@ -356,6 +364,30 @@ fn refuses_a_responses_call_without_input_or_with_an_image() {
         api(Endpoint::Responses, nested),
         Err(Error::BadRequest(ref m)) if m.contains("only text")
     ));
+    // A custom tool's output and a file are held to the same rule.
+    let custom = json!({"model": GLM_FLASH, "input": [
+        {"type": "custom_tool_call_output", "call_id": "c", "output": [
+            {"type": "input_image", "image_url": "data:x"}
+        ]}
+    ]});
+    assert!(matches!(
+        api(Endpoint::Responses, custom),
+        Err(Error::BadRequest(ref m)) if m.contains("only text")
+    ));
+    let file = json!({"model": GLM_FLASH, "input": [{"role": "user", "content": [
+        {"type": "input_file", "file_url": "https://example.org/large.pdf"}
+    ]}]});
+    assert!(matches!(
+        api(Endpoint::Responses, file),
+        Err(Error::BadRequest(ref m)) if m.contains("only text")
+    ));
+    api(
+        Endpoint::Responses,
+        json!({"model": GLM_FLASH, "input": [
+            {"type": "custom_tool_call_output", "call_id": "c", "output": "ok"}
+        ]}),
+    )
+    .unwrap();
     api(Endpoint::Responses, output(json!("ok"))).unwrap();
     api(
         Endpoint::Responses,

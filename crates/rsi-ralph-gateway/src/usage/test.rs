@@ -200,6 +200,39 @@ fn joins_a_messages_stream_split_between_start_and_delta() {
 }
 
 #[test]
+fn a_messages_stream_broken_before_its_final_usage_has_no_known_cost() {
+    let mut scanner = SseUsage::default();
+    let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 40, "output_tokens": 1}}});
+    let delta =
+        json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "hi"}});
+    for event in [start, delta] {
+        scanner.feed(format!("data: {event}\n\n").as_bytes());
+    }
+    let usage = scanner.finish();
+    // The opening counts are kept for the meter, but settle nothing.
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (40, 1));
+    assert!(!usage.seen);
+    let price = PriceTable::standard().get(GLM_FLASH).unwrap().clone();
+    assert_eq!(usage.cost_or_ceiling(&price), None);
+}
+
+#[test]
+fn an_empty_messages_delta_is_not_a_token() {
+    let mut scanner = SseUsage::default();
+    let empty = json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": ""}});
+    let signature = json!({"type": "content_block_delta", "delta": {"type": "signature_delta", "signature": "s"}});
+    scanner.feed(format!("data: {empty}\n\ndata: {signature}\n\n").as_bytes());
+    assert!(!scanner.saw_token());
+    let input = json!({"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": "{"}});
+    scanner.feed(format!("data: {input}\n\n").as_bytes());
+    assert!(scanner.saw_token());
+    let mut thinking = SseUsage::default();
+    let thought = json!({"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hm"}});
+    thinking.feed(format!("data: {thought}\n\n").as_bytes());
+    assert!(thinking.saw_token());
+}
+
+#[test]
 fn reads_responses_usage_from_a_body_and_its_completed_event() {
     let usage = json!({
         "input_tokens": 30, "output_tokens": 12,

@@ -1,7 +1,8 @@
 //! Turning a client's request into the request the gateway forwards.
 //!
 //! [`prepare`] validates the model against the [`PriceTable`], rejects
-//! content the run configuration does not support (images), bounds the
+//! content the run configuration does not support (images, files and
+//! audio, which the upstream expands past the reservation), bounds the
 //! completion length, pins the provider and its price ceiling, asks
 //! the upstream to report cost, and computes the worst-case dollar cost the
 //! call reserves before it is sent. Three generation APIs are taken: Chat
@@ -162,7 +163,7 @@ pub(crate) fn prepare(
     let mut reserve_usd = prompt_bound;
     let mut flattened = namespace::Flattened::default();
     if endpoint == Endpoint::Messages {
-        reject_images(map.get("messages"), "messages", "image")?;
+        reject_media(map.get("messages"), "messages", &MESSAGES_MEDIA)?;
         let max_tokens = bounded(map.get("max_tokens"), limits);
         map.insert("max_tokens".into(), json!(max_tokens));
         stream = map.get("stream").and_then(Value::as_bool).unwrap_or(false);
@@ -171,7 +172,7 @@ pub(crate) fn prepare(
     if endpoint == Endpoint::Responses {
         match map.get("input") {
             Some(Value::String(_)) => {}
-            input => reject_images(input, "input", "input_image")?,
+            input => reject_media(input, "input", &RESPONSES_MEDIA)?,
         }
         let max_tokens = bounded(map.get("max_output_tokens"), limits);
         map.insert("max_output_tokens".into(), json!(max_tokens));
@@ -241,20 +242,35 @@ fn bounded(requested: Option<&Value>, limits: Limits) -> u64 {
         .clamp(1, limits.max_tokens_cap)
 }
 
+/// The Messages content parts the upstream expands beyond what the request
+/// shows, so the prompt reservation cannot bound them: images and documents.
+const MESSAGES_MEDIA: [&str; 2] = ["image", "document"];
+
+/// The Responses content parts the upstream expands beyond what the
+/// request shows: images, files and audio.
+const RESPONSES_MEDIA: [&str; 3] = ["input_image", "input_file", "input_audio"];
+
+/// The Responses items that return a tool's result in their `output`.
+const TOOL_OUTPUTS: [&str; 2] = ["function_call_output", "custom_tool_call_output"];
+
 /// Requires `items` to be the API's array of messages or input items with
-/// no content part of the image type `image`, including the content of a
-/// tool result: a Messages `tool_result` block, or a Responses
-/// `function_call_output`'s `output`. Text tool results, tool calls and
-/// reasoning pass; a tool call's arguments are never read as content.
-fn reject_images(items: Option<&Value>, field: &str, image: &str) -> Result<()> {
+/// no content part of a `media` type, including the content of a tool
+/// result: a Messages `tool_result` block, or the `output` of a Responses
+/// `function_call_output` or `custom_tool_call_output`. Text, text tool
+/// results, tool calls and reasoning pass; a tool call's arguments are
+/// never read as content.
+fn reject_media(items: Option<&Value>, field: &str, media: &[&str]) -> Result<()> {
     let Some(items) = items.and_then(Value::as_array) else {
         return Err(Error::BadRequest(format!("requests need a {field} array")));
     };
     for item in items {
-        let output = (item.get("type").and_then(Value::as_str) == Some("function_call_output"))
+        let output = item
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| TOOL_OUTPUTS.contains(&kind))
             .then(|| item.get("output"))
             .flatten();
-        if has_image(item.get("content"), image) || has_image(output, image) {
+        if has_media(item.get("content"), media) || has_media(output, media) {
             return Err(Error::BadRequest(
                 "only text content is supported in this run configuration".into(),
             ));
@@ -264,16 +280,15 @@ fn reject_images(items: Option<&Value>, field: &str, image: &str) -> Result<()> 
 }
 
 /// Whether the content parts `parts`, or a `tool_result` among them, hold
-/// an image part of type `image`. Text content is not an array, and holds
-/// none.
-fn has_image(parts: Option<&Value>, image: &str) -> bool {
+/// a part of a `media` type. Text content is not an array, and holds none.
+fn has_media(parts: Option<&Value>, media: &[&str]) -> bool {
     parts
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .any(|part| match part.get("type").and_then(Value::as_str) {
-            Some(kind) if kind == image => true,
-            Some("tool_result") => has_image(part.get("content"), image),
+            Some(kind) if media.contains(&kind) => true,
+            Some("tool_result") => has_media(part.get("content"), media),
             _ => false,
         })
 }

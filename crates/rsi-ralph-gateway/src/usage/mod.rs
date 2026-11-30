@@ -11,7 +11,9 @@
 //! inside `response`, and a Messages stream splits it: the input count in
 //! `message_start`'s `message`, the output count in `message_delta`. The
 //! scanner keeps the largest of each count it sees, which joins the split
-//! and is the final count for every API. When the cost is missing but token counts are
+//! and is the final count for every API. The opening count alone is not a
+//! final report: a Messages stream that breaks off before `message_delta`
+//! leaves the cost unknown, so its reservation is kept. When the cost is missing but token counts are
 //! present, [`Usage::cost_or_ceiling`] prices the tokens at the model's
 //! ceiling, which is still an upper bound. Cached and reasoning token counts
 //! are recorded when the provider reports them and left unknown otherwise;
@@ -41,7 +43,10 @@ pub(crate) struct Usage {
     /// (`usage.completion_tokens_details.reasoning_tokens`). `None` when the
     /// provider did not say.
     pub(crate) reasoning_tokens: Option<u64>,
-    /// Whether any usage object was seen at all.
+    /// Whether a final usage report was seen. A Messages stream's
+    /// `message_start` carries only the opening output count, so its counts
+    /// are kept but do not set this: a stream that breaks off before its
+    /// `message_delta` has no known cost.
     pub(crate) seen: bool,
 }
 
@@ -86,14 +91,14 @@ impl Usage {
     }
 
     /// The largest of each count in `self` and `other`, and `other`'s cost
-    /// when it has one.
+    /// when it has one. Whether a final report was seen is left to the
+    /// caller.
     fn merge(&mut self, other: &Self) {
         self.cost = other.cost.or(self.cost);
         self.prompt_tokens = self.prompt_tokens.max(other.prompt_tokens);
         self.completion_tokens = self.completion_tokens.max(other.completion_tokens);
         self.cached_tokens = self.cached_tokens.max(other.cached_tokens);
         self.reasoning_tokens = self.reasoning_tokens.max(other.reasoning_tokens);
-        self.seen = true;
     }
 
     /// The reported cost, else the tokens priced at the ceiling, else `None`.
@@ -142,7 +147,7 @@ impl SseUsage {
     }
 
     /// Finishes the stream and returns its usage: the largest of each count
-    /// seen, and the last cost.
+    /// seen, and the last cost. Its `seen` is set only by a final report.
     #[must_use]
     pub(crate) fn finish(mut self) -> Usage {
         let rest = std::mem::take(&mut self.pending);
@@ -162,18 +167,28 @@ impl SseUsage {
             let usage = Usage::from_body(&event);
             if usage.seen {
                 self.usage.merge(&usage);
+                let opening = event.get("type").and_then(Value::as_str) == Some("message_start");
+                self.usage.seen |= !opening;
             }
         }
     }
 }
 
 /// Whether a stream event holds any generated output: a chat delta with
-/// content, reasoning or tool calls, a Messages content block delta, or a
-/// Responses text, reasoning or call-argument delta.
+/// content, reasoning or tool calls, a Messages content block delta with
+/// text, thinking or tool input, or a Responses text, reasoning or
+/// call-argument delta. An empty delta does not count.
 fn carries_token(event: &Value) -> bool {
     let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
     if kind == "content_block_delta" {
-        return true;
+        return ["/delta/text", "/delta/partial_json", "/delta/thinking"]
+            .iter()
+            .any(|at| {
+                event
+                    .pointer(at)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            });
     }
     if kind.starts_with("response.") && kind.rsplit('.').next() == Some("delta") {
         return event
