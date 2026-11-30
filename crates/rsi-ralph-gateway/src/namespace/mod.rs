@@ -68,6 +68,25 @@ impl Flattened {
         self.names.insert(joined.clone(), identity);
         Ok(joined)
     }
+
+    /// Records a tool definition the way [`insert`](Self::insert) records a
+    /// call, but refuses a second definition under a name already made, even
+    /// of the same tool: the model would be offered two schemas for one
+    /// callable name.
+    fn offer(
+        &mut self,
+        namespace: &str,
+        tool: &str,
+        ordinary: &BTreeSet<String>,
+    ) -> Result<String> {
+        let joined = format!("{namespace}{SEPARATOR}{tool}");
+        if self.names.contains_key(&joined) {
+            return Err(Error::BadRequest(format!(
+                "tool {tool} of namespace {namespace} would be offered as {joined}, which names another tool"
+            )));
+        }
+        self.insert(namespace, tool, ordinary)
+    }
 }
 
 /// Offers every `namespace` tool in `body` as plain functions and renames
@@ -75,7 +94,9 @@ impl Flattened {
 ///
 /// # Errors
 ///
-/// [`Error::BadRequest`] when two tools would be offered under one name.
+/// [`Error::BadRequest`] when two tool definitions would be offered under
+/// one name, or a call in the input names a tool other than the one offered
+/// under its name.
 pub(crate) fn flatten(body: &mut Map<String, Value>) -> Result<Flattened> {
     let mut flattened = Flattened::default();
     let mut ordinary = BTreeSet::new();
@@ -105,7 +126,7 @@ pub(crate) fn flatten(body: &mut Map<String, Value>) -> Result<Flattened> {
                 };
                 let mut member = member.clone();
                 let tool_name = member.get("name").and_then(Value::as_str).unwrap_or("");
-                let joined = flattened.insert(name, tool_name, &ordinary)?;
+                let joined = flattened.offer(name, tool_name, &ordinary)?;
                 // A free-form `custom` tool stays one; anything else is a
                 // function, as Codex declares its MCP tools.
                 if member.get("type").and_then(Value::as_str) != Some("custom") {
