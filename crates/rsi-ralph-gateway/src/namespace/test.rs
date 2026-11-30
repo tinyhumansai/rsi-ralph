@@ -156,6 +156,14 @@ fn tools_that_would_share_a_name_are_refused() {
         "input": [{"type": "function_call", "namespace": "mcp__a", "name": "run", "call_id": "c"}],
     }));
     assert!(input.contains("mcp__a__run"), "{input}");
+    // The same namespaced tool defined twice, with differing schemas.
+    let repeated = refused(json!({"tools": [
+        {"type": "namespace", "name": "mcp__a", "tools": [
+            {"type": "function", "name": "run", "parameters": {"type": "object"}},
+            {"type": "function", "name": "run", "parameters": {"type": "string"}},
+        ]},
+    ]}));
+    assert!(repeated.contains("mcp__a__run"), "{repeated}");
     // The same tool offered and called again is no clash.
     let Value::Object(mut again) = json!({
         "tools": [{"type": "namespace", "name": "mcp__a", "tools": [{"type": "function", "name": "run"}]}],
