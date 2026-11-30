@@ -23,16 +23,23 @@ ignore = [
     "RUSTSEC-2026-0367",
     "RUSTSEC-2026-0368",
     "RUSTSEC-2026-0369",
-    # zip 2.4.2 comes only from vendored tinyagents-harness (via OpenHuman),
-    # which requires `zip = "2"` and has no fixed 2.x release. Its `multimodal`
-    # archive module reads entries in memory with `ZipArchive::by_index` and
-    # never extracts to disk.
-    { id = "RUSTSEC-2026-0429", reason = "zip: only ZipArchive::extract aborts on a huge symlink entry; tinyagents-harness never calls extract. Remove once tinyagents-harness moves to zip >= 9.0.5" },
-    { id = "RUSTSEC-2026-0545", reason = "zip: unchecked HMAC on AES entries needs the aes-crypto feature, which is not enabled. Remove once tinyagents-harness moves to zip >= 9.0.5" },
-    { id = "RUSTSEC-2026-0548", reason = "zip: local-header name mismatch affects ZipStreamReader only; tinyagents-harness uses ZipArchive. Remove once tinyagents-harness moves to zip >= 9.0.5" },
-    # libsqlite3-sys 0.38.2 comes only from tinyhivemind-hives through
-    # `rusqlite = "0.40"`; rusqlite 0.41 bundles the fixed SQLite 3.54.
-    { id = "RUSTSEC-2026-0459", reason = "bundled SQLite < 3.54 leaks page-cache memory only when opening a database plus a -wal written by a less trusted party; the hive store opens databases the host itself creates. Remove with the tinyhivemind pin that moves to rusqlite 0.41" },
+    # zip 2.4.2 has two consumers, both requiring `zip = "2"`, which has no
+    # fixed 2.x release: OpenHuman itself (features `deflate`), whose runtime
+    # updater reads one named entry with `ZipArchive::by_name`, and vendored
+    # tinyagents-harness (features `deflate-flate2`, `flate2`), whose
+    # `multimodal` archive module reads entries in memory with
+    # `ZipArchive::by_index`. Neither extracts an archive to disk. The
+    # exceptions can go only once both have moved to zip >= 9.0.5.
+    { id = "RUSTSEC-2026-0429", reason = "zip: only ZipArchive::extract aborts on a huge symlink entry; neither OpenHuman nor tinyagents-harness calls extract. Remove once both move to zip >= 9.0.5" },
+    { id = "RUSTSEC-2026-0545", reason = "zip: unchecked HMAC on AES entries needs the aes-crypto feature, which neither consumer enables. Remove once OpenHuman and tinyagents-harness both move to zip >= 9.0.5" },
+    { id = "RUSTSEC-2026-0548", reason = "zip: local-header name mismatch affects ZipStreamReader only; OpenHuman and tinyagents-harness both use ZipArchive. Remove once both move to zip >= 9.0.5" },
+    # libsqlite3-sys 0.38.2 comes from rusqlite 0.40, which four crates use:
+    # tinyhivemind-hives and OpenHuman's tinystoragedrivers-connect,
+    # tinystoragedrivers-document and tinymemory-integrations. rusqlite 0.41
+    # bundles the fixed SQLite 3.54, but only one crate may link `sqlite3`, so
+    # all four have to move together: rsi-ralph's OpenHuman pin and its
+    # tinyhivemind pin (with tinyhivemind's own OpenHuman pin) on rusqlite 0.41.
+    { id = "RUSTSEC-2026-0459", reason = "bundled SQLite < 3.54 leaks page-cache memory only when opening a database plus a -wal written by a less trusted party; the hive store and OpenHuman's storage and memory crates open databases the host and OpenHuman create themselves. Remove once the OpenHuman and tinyhivemind pins are both on rusqlite >= 0.41" },
     # curve25519-dalek 4.1.3 comes only from x25519-dalek (via OpenHuman).
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek: wrong results only on the AVX-512 backend, which 4.1.3 compiles only on nightly; CI, release and the Dockerfile build on stable, and the advisory states x25519-dalek's x-only multiplication is unaffected. Remove once OpenHuman moves to curve25519-dalek >= 5.1.0" },
 ]
