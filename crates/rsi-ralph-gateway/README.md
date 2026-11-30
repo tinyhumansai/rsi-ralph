@@ -54,8 +54,9 @@ off. Override any field before calling `start`.
   tagged the same way. Both are priced, capped and metered like chat:
   - The completion length (`max_tokens`, or `max_output_tokens` for
     Responses) is bounded by the same limits.
-  - Images are refused, including inside a tool result; tool calls and
-    text results pass.
+  - Images, documents, files and audio are refused, including inside a
+    tool result: the upstream expands them past what the reservation
+    bounds. Tool calls and text results pass.
   - The usage each API reports, including a Messages stream's split counts,
     settles the call.
   - A Messages call carries its `anthropic-version` and `anthropic-beta`
@@ -74,7 +75,7 @@ off. Override any field before calling `start`.
 
 Refusals are JSON `{"error": {"message", "code"}}`: 402 for a budget that
 does not fit or a breached price bound, 403 for a model off the allowlist,
-400 for a malformed body or image content, 502 when the upstream cannot be
+400 for a malformed body or non-text content, 502 when the upstream cannot be
 reached. Upstream statuses and bodies otherwise pass through.
 
 ## How a call is charged

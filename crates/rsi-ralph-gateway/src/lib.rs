@@ -65,8 +65,8 @@
 //! It does not decide *what* to spend on — that is the loop driver's job —
 //! and it never exposes the provider key: clients may send any bearer, the
 //! key is not written to the ledgers, meter, captures, logs or errors, and
-//! the crate never reads it from the environment. It refuses image content
-//! because the run configuration is text-only, and it listens on loopback
+//! the crate never reads it from the environment. It refuses image, file and
+//! audio content because the run configuration is text-only, and it listens on loopback
 //! only.
 
 mod calls;
