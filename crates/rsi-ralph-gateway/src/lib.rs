@@ -50,8 +50,11 @@
 //!
 //! # HTTP surface
 //!
-//! - `POST /v1/chat/completions` and `POST /v1/embeddings`, tagged by the
-//!   `x-tinyrsi-phase`, `x-tinyrsi-seat` and `x-tinyrsi-candidate` headers;
+//! - `POST /v1/chat/completions` and `POST /v1/embeddings`, and the two
+//!   APIs process harnesses speak: `POST /v1/messages` (Anthropic's Messages,
+//!   for Claude Code) and `POST /v1/responses` (`OpenAI`'s Responses, for
+//!   Codex). Each is tagged by the `x-tinyrsi-phase`, `x-tinyrsi-seat` and
+//!   `x-tinyrsi-candidate` headers;
 //! - the same under `/__tag/{phase}/{seat}/v1/...` for clients that cannot
 //!   set headers;
 //! - `GET /v1/models` (also under the tag prefix): the allowlist;
@@ -62,8 +65,8 @@
 //! It does not decide *what* to spend on — that is the loop driver's job —
 //! and it never exposes the provider key: clients may send any bearer, the
 //! key is not written to the ledgers, meter, captures, logs or errors, and
-//! the crate never reads it from the environment. It refuses image content
-//! because the run configuration is text-only, and it listens on loopback
+//! the crate never reads it from the environment. It refuses image, file and
+//! audio content because the run configuration is text-only, and it listens on loopback
 //! only.
 
 mod calls;
@@ -72,6 +75,7 @@ mod gateway;
 mod ledger;
 mod lock;
 mod meter;
+mod namespace;
 mod price;
 mod proxy;
 mod request;
