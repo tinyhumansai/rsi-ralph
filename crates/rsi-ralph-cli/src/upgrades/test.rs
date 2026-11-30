@@ -195,6 +195,31 @@ fn append_then_read_round_trips_and_a_missing_log_is_empty() {
 }
 
 #[test]
+fn a_log_that_cannot_be_read_is_an_io_error() {
+    let dir = tempfile::tempdir().unwrap();
+    // A directory where the log should be exists but is not a file.
+    let err = read(dir.path()).unwrap_err();
+    assert!(
+        matches!(&err, Error::Io { action: "read", path, .. } if path == dir.path()),
+        "{err}"
+    );
+}
+
+#[test]
+fn every_comparison_has_its_written_symbol() {
+    let symbols = [
+        (Comparison::Gt, ">"),
+        (Comparison::Ge, ">="),
+        (Comparison::Lt, "<"),
+        (Comparison::Le, "<="),
+        (Comparison::Eq, "="),
+    ];
+    for (comparison, symbol) in symbols {
+        assert_eq!(comparison.symbol(), symbol);
+    }
+}
+
+#[test]
 fn fresh_ids_skip_the_ones_taken() {
     let mut taken = assistant_and_operator();
     taken.id = format!("u-{}", crate::store::timestamp_id(0));
