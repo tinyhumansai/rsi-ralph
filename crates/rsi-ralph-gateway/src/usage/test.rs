@@ -214,6 +214,18 @@ fn a_messages_stream_broken_before_its_final_usage_has_no_known_cost() {
     assert!(!usage.seen);
     let price = PriceTable::standard().get(GLM_FLASH).unwrap().clone();
     assert_eq!(usage.cost_or_ceiling(&price), None);
+    // Nor does a cost the opening report carries.
+    let mut costed = SseUsage::default();
+    let start = json!({"type": "message_start", "message": {"usage": {"input_tokens": 40, "output_tokens": 1, "cost": 0.0001}}});
+    costed.feed(format!("data: {start}\n\n").as_bytes());
+    let usage = costed.finish();
+    assert_eq!(usage.cost, None);
+    assert_eq!(usage.cost_or_ceiling(&price), None);
+    // A final report still settles by its own cost.
+    let mut done = SseUsage::default();
+    let end = json!({"type": "message_delta", "usage": {"output_tokens": 25, "cost": 0.0002}});
+    done.feed(format!("data: {start}\n\ndata: {end}\n\n").as_bytes());
+    assert_eq!(done.finish().cost_or_ceiling(&price), Some(0.0002));
 }
 
 #[test]
