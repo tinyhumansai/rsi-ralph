@@ -663,7 +663,7 @@ fn a_seat_calls_its_executable_tool_in_its_candidate_checkout() {
 }
 
 #[test]
-fn a_process_seat_whose_harness_is_not_installed_fails_the_run_and_leaves_nothing() {
+fn a_process_seat_that_cannot_start_fails_the_run_and_leaves_nothing() {
     let _turn = one_swarm_at_a_time();
     let dirs = dirs();
     let mut request = request(&dirs, "http://127.0.0.1:9", Duration::from_secs(5));
@@ -673,10 +673,13 @@ fn a_process_seat_whose_harness_is_not_installed_fails_the_run_and_leaves_nothin
     )]);
     let mut events = Vec::new();
     let error = run_swarm(request, &mut |event| events.push(event)).unwrap_err();
-    assert!(
-        matches!(error, rsi_ralph_swarm::Error::Harness(_)),
-        "{error:?}"
-    );
+    // On unix the harness is not installed; elsewhere no process harness
+    // can start at all.
+    #[cfg(unix)]
+    let refused = matches!(error, rsi_ralph_swarm::Error::Harness(_));
+    #[cfg(not(unix))]
+    let refused = matches!(error, rsi_ralph_swarm::Error::HarnessPlatform(_));
+    assert!(refused, "{error:?}");
     // Refused before any process started or any desk opened.
     assert!(!dirs.run.join(rsi_ralph_swarm::HARNESS_DIR).exists());
     assert!(
