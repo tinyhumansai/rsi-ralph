@@ -125,9 +125,9 @@ pub fn write(template: &Template, dir: &Path) -> Result<String> {
             (*text).to_owned()
         };
         let target = dir.join(path);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
-        }
+        // A path joined under `dir` always has a parent.
+        let parent = target.parent().unwrap_or(dir);
+        std::fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
         std::fs::write(&target, text).map_err(|e| Error::io("write", &target, e))?;
     }
     Ok(name)
@@ -153,10 +153,9 @@ fn renamed(manifest: &str, name: &str) -> Result<String> {
             serde_json::Value::String(name.to_owned()),
         );
     }
-    let text = serde_json::to_string_pretty(&value).map_err(|e| Error::Json {
-        message: e.to_string(),
-    })?;
-    Ok(text + "\n")
+    // The alternate form of a JSON value prints it as `to_string_pretty`
+    // does, and cannot fail.
+    Ok(format!("{value:#}\n"))
 }
 
 #[cfg(test)]
